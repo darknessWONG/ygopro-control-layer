@@ -1009,10 +1009,15 @@ void SnapshotFromClient(Snapshot& s) {
 			s.side.sideCount != s.side.preSide)
 			s.side.countsError = "counts must match";
 	}
-	// task-64: classify the window for the strategy layer
-	if (s.curMsg == MSG_SELECT_CHAIN && s.chainSpecount == 0x7f) s.windowType = "select_trigger";
-	else if (s.chainDepth > 0) s.windowType = "chain_to";
-	else s.windowType = "priority";
+	// task-64: windowType is only meaningful for the SELECT_CHAIN popup. Other windows (WAITING/
+	// PLACE/SPSUMMONING...) report "n/a" even when a chain happens to be resolving (chainDepth>0).
+	if (s.curMsg == MSG_SELECT_CHAIN) {
+		if (s.chainSpecount == 0x7f) s.windowType = "select_trigger";
+		else if (s.chainDepth > 0) s.windowType = "chain_to";
+		else s.windowType = "priority";
+	} else {
+		s.windowType = "n/a";
+	}
 	s.valid = true;
 }
 
