@@ -172,7 +172,21 @@ struct Snapshot {
 	int activatable{ 0 };
 	int attackable{ 0 };
 	int chainCount{ 0 };
+	int chainSpecount{ 0 };     // task-64: raw MSG_SELECT_CHAIN specount (0x7f = select_trigger)
+	std::string windowType;     // task-64: select_trigger | chain_to | priority
 	bool chainForced{ false };
+	// task-64: last few game events (summon/phase/chain) for strategy-layer reasoning
+	struct RecentEventSnap {
+		int id{ 0 };
+		std::string name;
+		unsigned code{ 0 };
+		int ctrl{ -1 };    // server seat
+		bool isMine{ false };
+		int loc{ 0 };
+		int seq{ 0 };
+		int phase{ 0 };
+	};
+	std::vector<RecentEventSnap> recentEvents;
 	bool lastChain{ false };
 	bool canBp{ false };
 	bool canEp{ false };
@@ -510,6 +524,17 @@ extern std::atomic<int> g_pendingUiKind;
 extern std::atomic<uint64_t> g_lastActQueuedTick; // task-41: debounce pending-query re-publish
 // task-50: copy the values offered by the latest MSG_ANNOUNCE_NUMBER
 void CopyAnnounceValues(std::vector<int>& out);
+// task-64: recent game-event ring (summon / new phase / chaining) for /prompt.recentEvents
+struct RecentEventRaw {
+	int id{ 0 };
+	unsigned code{ 0 };
+	int ctrl{ -1 }; // server seat (MSG_CHAINING cc is already the raw seat)
+	int loc{ 0 };
+	int seq{ 0 };
+	int phase{ 0 };
+};
+void CopyRecentEvents(std::vector<RecentEventRaw>& out);
+void ClearRecentEvents();
 // task-51: idle guard for control-driven prompts (auto conservative default after N ms)
 extern std::atomic<long long> g_promptSinceMs;
 long long PromptIdleMs(); // -1 when not awaiting

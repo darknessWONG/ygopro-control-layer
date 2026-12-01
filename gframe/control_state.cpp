@@ -162,7 +162,20 @@ static void AppendChainJson(std::ostringstream& os, const Snapshot& s) {
 	os << "]";
 	os << ",\"canDecline\":" << (s.canDecline ? "true" : "false")
 	   << ",\"hint\":\"" << JsonEscape(s.chainHint) << '"'
-	   << ",\"lastChainEvent\":\"" << JsonEscape(s.lastChainEvent) << '"';
+	   << ",\"lastChainEvent\":\"" << JsonEscape(s.lastChainEvent) << '"'
+	   // task-64: strategy fields
+	   << ",\"chainSpecount\":" << s.chainSpecount
+	   << ",\"windowType\":\"" << s.windowType << '"'
+	   << ",\"recentEvents\":[";
+	for (size_t i = 0; i < s.recentEvents.size(); ++i) {
+		if (i) os << ',';
+		const auto& e = s.recentEvents[i];
+		os << "{\"id\":" << e.id << ",\"name\":\"" << JsonEscape(e.name) << '"'
+		   << ",\"code\":" << e.code << ",\"ctrl\":" << e.ctrl
+		   << ",\"isMine\":" << (e.isMine ? "true" : "false")
+		   << ",\"loc\":" << e.loc << ",\"seq\":" << e.seq << ",\"phase\":" << e.phase << '}';
+	}
+	os << ']';
 }
 
 
@@ -638,6 +651,25 @@ void SnapshotFromClient(Snapshot& s) {
 	s.myPlayer = 0;
 	s.mySeat = SelfSeat(); // task-56: use the control-layer seat (raw dInfo.player_type was equal
 	                       // in practice but the ctrl/isMine comparison must use the real seat)
+	// task-64: strategy fields -- chain specount + recent event ring (names resolved on UI thread)
+	s.chainSpecount = g_lastChainRawSpecount.load();
+	{
+		std::vector<RecentEventRaw> raw;
+		CopyRecentEvents(raw);
+		s.recentEvents.clear();
+		for (const auto& r : raw) {
+			Snapshot::RecentEventSnap e;
+			e.id = r.id;
+			e.code = r.code;
+			e.ctrl = r.ctrl;
+			e.isMine = (r.ctrl == s.mySeat);
+			e.loc = r.loc;
+			e.seq = r.seq;
+			e.phase = r.phase;
+			if (r.code) e.name = CardNameOf(r.code);
+			s.recentEvents.push_back(std::move(e));
+		}
+	}
 	auto& f = mainGame->dField;
 	for (int i = 0; i < 2; ++i) {
 		for (auto* c : f.hand[i]) FillCard(s.hand[i], c, i, s.myPlayer, s.mySeat);
@@ -977,6 +1009,10 @@ void SnapshotFromClient(Snapshot& s) {
 			s.side.sideCount != s.side.preSide)
 			s.side.countsError = "counts must match";
 	}
+	// task-64: classify the window for the strategy layer
+	if (s.curMsg == MSG_SELECT_CHAIN && s.chainSpecount == 0x7f) s.windowType = "select_trigger";
+	else if (s.chainDepth > 0) s.windowType = "chain_to";
+	else s.windowType = "priority";
 	s.valid = true;
 }
 

@@ -95,6 +95,22 @@ void CopyAnnounceValues(std::vector<int>& out) {
 	std::lock_guard<std::mutex> lk(g_announceMutex);
 	out = g_announceValues;
 }
+// task-64: recent game-event ring (oldest -> newest, max 8) for /prompt.recentEvents
+static std::mutex g_recentMutex;
+static std::deque<RecentEventRaw> g_recentEvents;
+void CopyRecentEvents(std::vector<RecentEventRaw>& out) {
+	std::lock_guard<std::mutex> lk(g_recentMutex);
+	out.assign(g_recentEvents.begin(), g_recentEvents.end());
+}
+void ClearRecentEvents() {
+	std::lock_guard<std::mutex> lk(g_recentMutex);
+	g_recentEvents.clear();
+}
+static void PushRecentEvent(const RecentEventRaw& e) {
+	std::lock_guard<std::mutex> lk(g_recentMutex);
+	g_recentEvents.push_back(e);
+	while (g_recentEvents.size() > 8) g_recentEvents.pop_front();
+}
 bool IsPromptMsg(int id) {
 	for (int m : kPromptMsgs) if (m == id) return true;
 	return false;
@@ -2115,6 +2131,7 @@ void Control::OnStocPacket(unsigned char pktType, const unsigned char* data, siz
 	if (pktType == STOC_DUEL_START) {
 		g_applyChainPending.store(true);
 		g_duelObservedStart.store(true); // task-46: only a real DUEL_START completes /start
+		ClearRecentEvents();             // task-64: new game -> fresh recent-events ring
 		// task-35f: a new game in a match (Bo3 Game2/3) must not inherit Game1's result/pending
 		// state, otherwise /state.winPlayer stays at the previous winner and policy exits at once.
 		{
@@ -2176,6 +2193,7 @@ void Control::OnStocPacket(unsigned char pktType, const unsigned char* data, siz
 		g_matchOver = false;
 		g_duelObservedStart.store(false); // task-46
 		std::memset(g_gameResults, 0, sizeof g_gameResults);
+		ClearRecentEvents(); // task-64
 		Control::Log("JOIN_GAME: match results reset (next duel = game 1)");
 	}
 	if (pktType == STOC_TIME_LIMIT) {
@@ -2382,6 +2400,43 @@ void Control::OnMessageBegin(const unsigned char* msg, size_t len) {
 		}
 	} else {
 		g_selectablePositions.store(0);
+	}
+	// task-64: record a few strategy-relevant events (summon / new phase / chaining).
+	{
+		const unsigned char* pl = msg + 1;
+		const size_t plen = len - 1;
+		RecentEventRaw e;
+		bool add = false;
+		if (msgId == MSG_SUMMONING || msgId == MSG_SPSUMMONING || msgId == MSG_FLIPSUMMONING) {
+			// payload: code i32 @0, ctrl u8 @4, loc u8 @5, seq u8 @6
+			if (plen >= 7) {
+				e.id = msgId;
+				e.code = (unsigned)((uint32_t)pl[0] | ((uint32_t)pl[1] << 8) |
+					((uint32_t)pl[2] << 16) | ((uint32_t)pl[3] << 24));
+				e.ctrl = (int)pl[4]; // server seat
+				e.loc = (int)pl[5];
+				e.seq = (int)pl[6];
+				add = true;
+			}
+		} else if (msgId == MSG_NEW_PHASE) {
+			if (plen >= 2) {
+				e.id = msgId;
+				e.phase = (int)(pl[0] | (pl[1] << 8));
+				add = true;
+			}
+		} else if (msgId == MSG_CHAINING) {
+			// payload: code i32 @0, ... cc u8 @8, cl u8 @9, cs u8 @10 (cc is the raw server seat)
+			if (plen >= 11) {
+				e.id = msgId;
+				e.code = (unsigned)((uint32_t)pl[0] | ((uint32_t)pl[1] << 8) |
+					((uint32_t)pl[2] << 16) | ((uint32_t)pl[3] << 24));
+				e.ctrl = (int)pl[8];
+				e.loc = (int)pl[9];
+				e.seq = (int)pl[10];
+				add = true;
+			}
+		}
+		if (add) PushRecentEvent(e);
 	}
 	// task-28c: keep the recent message-id trail (visible in /state.pipeline.recentMsgs) so ranked
 	// stalls can be diagnosed without guessing which MSG ids the server actually sent us.

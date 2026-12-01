@@ -150,6 +150,9 @@ curl.exe -s http://127.0.0.1:7788/state | findstr /C:"\"turn\":" /C:"\"lp\":" /C
 | `summonable` `spsummonable` `msetable` `ssetable` `reposable` `activatable` `attackable` | 各类可动作数量 |
 | `summonableCards` `spsummonableCards` `msetableCards` `ssetableCards` `activatableCards` `attackableCards` `selectableCards` `chains` | 候选卡数组，元素 `{i,code,atk,def,loc,seq,seqNo,resp,position,op,lv,rk,ty,desc,ctrl,isMine,name,forced}`；**响应字节用 `seqNo`/`resp`（=select_seq），不是列表下标 `i`**；`ctrl` 为服务端座位且 `isMine == (ctrl == mySeat)` |
 | `chains` / `chainDepth` / `chainStack` / `chainingTo` / `chainCandidates` / `canDecline` / `hint` / `lastChainEvent` | 连锁相关（`chainCandidates` 为空表示"只能不连锁"） |
+| `chainSpecount` | 最近一次 `MSG_SELECT_CHAIN` 的 **specount**：`0x7f`=select_trigger 窗口；其它数值为 spec/常用触发计数（0 表示普通窗口） |
+| `windowType` | 当前窗口分类：`"select_trigger"`（`curMsg==MSG_SELECT_CHAIN && chainSpecount==0x7f`）、`"chain_to"`（`chainDepth>0`）、否则 `"priority"` |
+| `recentEvents` | 最近 **8** 条策略相关游戏事件（旧→新）：`[{id,name,code,ctrl,isMine,loc,seq,phase}]`。记录 `MSG_SUMMONING(60)/SPSUMMONING(62)/FLIPSUMMONING(64)`（code/ctrl/loc/seq）、`MSG_NEW_PHASE(41)`（phase）、`MSG_CHAINING(70)`（code/ctrl/loc/seq）。`ctrl` 为**服务端座位**、`isMine==(ctrl==mySeat)`；`name` 在 UI 线程由 `CardNameOf` 回填（code=0 时为空）；新对局/加入房间时清空 |
 | `selectMin` `selectMax` `selectCancelable` `selectableCount` | 选卡类约束 |
 | `selectablePositions` `selectablePositionsHex` | **仅 `MSG_SELECT_POSITION(19)` 时**：合法表示形式掩码（`POS_*` 位值）。`0x1`=表侧攻击、`0x2`=里侧攻击（set）、`0x4`=表侧守备、`0x8`=里侧守备（set）；`/actions` 只列出掩码内的项；掩码 0（未捕获）时回退表攻/表守两条 |
 | `canBp` `canEp` | 是否可进战阶/结束阶段 |
