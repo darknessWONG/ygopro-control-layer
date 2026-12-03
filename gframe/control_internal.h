@@ -150,6 +150,7 @@ struct Snapshot {
 	bool valid{ false };
 	bool inDuel{ false };
 	bool started{ false };
+	bool deadGame{ false }; // task-65: duel over / leftovers (DUEL_END, disconnect, leave)
 	int turn{ 0 };
 	int lp0{ 0 };
 	int lp1{ 0 };
@@ -449,6 +450,9 @@ extern std::atomic<int> g_netProbeIdleMs, g_netProbeGapMs, g_netProbeWindowMs, g
 extern std::atomic<uint64_t> g_lastNetMsgTick;
 extern std::atomic<int> g_lastNetMsgId;
 extern bool g_suppressModals;                     // env YGO_SUPPRESS_MODALS (default on)
+extern std::atomic<bool> g_duelEnded;             // task-65: duel is over (DUEL_END/disconnect/leave)
+extern std::atomic<uint64_t> g_lastGameMsgTick;   // task-65: last STOC_GAME_MSG tick (BUG-7 observation)
+void NotifyDuelEndedImpl(const char* reason);
 extern bool g_journalEnabled;                     // env YGO_RESUME_JOURNAL (default on)
 extern std::mutex g_netMutex;
 extern std::string g_netCloseReason;

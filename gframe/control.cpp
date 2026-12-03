@@ -559,6 +559,8 @@ std::atomic<int> g_netProbeSilenceMs{ 60000 }; // task-48: passive dead threshol
 std::atomic<uint64_t> g_lastNetMsgTick{ 0 };
 std::atomic<int> g_lastNetMsgId{ -1 };
 bool g_suppressModals{ true };
+std::atomic<bool> g_duelEnded{ false };
+std::atomic<uint64_t> g_lastGameMsgTick{ 0 };
 bool g_journalEnabled{ true };
 std::mutex g_netMutex;
 std::string g_netCloseReason{ "none" };
@@ -732,6 +734,10 @@ std::string NetJson() {
 	   << ",\"oppTimeLeft\":" << g_oppTimeLeft
 	   << ",\"oppClockFresh\":" << ((g_oppTimeLeft > 0 && g_oppTimeLeftTick.load() > 0 &&
 			GetTickCount64() - g_oppTimeLeftTick.load() < 3000) ? "true" : "false")
+	   // task-65: dead-game flags + game-message liveness (BUG-7 observation)
+	   << ",\"deadGame\":" << ((g_duelEnded.load() || (inDuel && !g_netJoined.load())) ? "true" : "false")
+	   << ",\"gameMsgAgeMs\":" << (g_lastGameMsgTick.load()
+			? (long long)(GetTickCount64() - g_lastGameMsgTick.load()) : -1)
 	   << ",\"alive\":" << (alive ? "true" : "false")
 	   << ",\"state\":\"" << NetStateToStr(stateCode) << '"'
 	   << ",\"uptimeMs\":" << (unsigned long long)g_netAliveSince.load()
@@ -1150,6 +1156,18 @@ static void NetPumpProber(uint64_t now) {
 	const bool quiet = !awaitingNow && !actionsPending && !g_uiPending.active;
 	long long effSilence = silenceMs;
 	if (oppTurn && quiet && effSilence < 60000) effSilence = 60000;
+	// task-65/BUG-7: observe "duel alive but no STOC_GAME_MSG" (no auto-reconnect, just diagnostics)
+	{
+		const uint64_t gm = g_lastGameMsgTick.load();
+		if (dueling && !awaitingNow && gm && now - gm > 10000) {
+			static uint64_t lastGameStall = 0;
+			if (now - lastGameStall >= 5000) {
+				lastGameStall = now;
+				Control::Log("GAME MSG STALL ageMs=%lld stoc=%s awaiting=0",
+					(long long)(now - gm), StocName(g_lastStocId.load()));
+			}
+		}
+	}
 	// task-55: stall diagnostic. If no inbound STOC for a long time AND the opponent clock is not
 	// refreshing, the opponent client/server is stuck (not our disconnect, not a long think) -> the
 	// LLM should leave and re-queue instead of waiting.
@@ -1349,6 +1367,30 @@ void OnWaitingSideImpl() {
 	}
 	g_cv.notify_all();
 	Control::Log("SIDE waiting for opponent (elapsed=0ms)%s", hadPrompt ? " (side prompt released)" : "");
+}
+
+// task-65: reset the control layer when the duel is over. BUG-9 root cause: the client's
+// STOC_DUEL_END / disconnect paths wait on modal signals BEFORE resetting isStarted/isInDuel; in
+// control-driven mode those modals are suppressed so the wait never returns -> /state stays
+// "inDuel=true" forever. Call this BEFORE the modal wait and skip the wait in control mode.
+void NotifyDuelEndedImpl(const char* reason) {
+	g_duelEnded.store(true);
+	{
+		std::lock_guard<std::mutex> lk(g_mutex);
+		g_awaiting = false;
+		g_promptSnapValid.store(false);
+		g_promptSnap = Snapshot();
+		g_shared.chainDepth = 0;
+		g_shared.chainStackSnap.clear();
+		g_shared.chainStackFull.clear();
+		g_shared.chainCandidates.clear();
+		g_shared.chainList.clear();
+		g_shared.curMsg = 0;
+		++g_seq; // wake /wait_prompt
+	}
+	g_snapshotWanted.store(true);
+	g_cv.notify_all();
+	Control::Log("DUEL_END reset reason=%s", reason ? reason : "?");
 }
 
 
@@ -1932,7 +1974,10 @@ std::string RouteRequest(const std::string& path, const std::string& query, std:
 			body = "{\"ok\":true,\"queued\":true,\"matchMode\":" + std::to_string(m) +
 				",\"port\":" + std::to_string(port) + "}";
 		} else if (path == "/leave") {
-			// task-28: cleanly leave the current room and return to the main menu
+			// task-28: cleanly leave the current room and return to the main menu.
+			// task-65: reset the control state immediately (even if the UI thread is stuck), so
+			// /state stops reporting a dead inDuel game without waiting for the queued action.
+			NotifyDuelEndedImpl("leave");
 			{
 				std::lock_guard<std::mutex> lk(g_mutex);
 				Action a;
@@ -1992,6 +2037,8 @@ void Control::OnDeckError(unsigned type, unsigned code, const char* text) { ctl:
 void Control::OnChangeSide() { ctl::OnChangeSideImpl(); }
 void Control::OnWaitingSide() { ctl::OnWaitingSideImpl(); }
 bool Control::SkipReplayDialog() { return ctl::g_controlDriven.load(); }
+bool Control::SuppressModals() { return ctl::g_suppressModals; }
+void Control::NotifyDuelEnded(const char* reason) { ctl::NotifyDuelEndedImpl(reason); }
 
 void Control::EnsureStarted() {
 	static std::once_flag once;
@@ -2134,6 +2181,8 @@ void Control::OnStocPacket(unsigned char pktType, const unsigned char* data, siz
 		g_resumePresent = false;
 		g_resumePendingPrompt.clear();
 		Control::Log("RESUME cleared on duel start (new game)");
+		g_duelEnded.store(false); // task-65: fresh duel
+		Control::Log("DUEL_END cleared (STOC_DUEL_START); DUEL_START waiting for MSG_START");
 		// task-36: record how long we waited for the opponent before this game started
 		if (g_sideWaiting.load() && g_sideWaitSince.load()) {
 			const uint64_t waited = GetTickCount64() - g_sideWaitSince.load();
@@ -2176,6 +2225,7 @@ void Control::OnStocPacket(unsigned char pktType, const unsigned char* data, siz
 		g_matchOver = false;
 		g_duelObservedStart.store(false); // task-46
 		std::memset(g_gameResults, 0, sizeof g_gameResults);
+		g_duelEnded.store(false); // task-65: new room
 		Control::Log("JOIN_GAME: match results reset (next duel = game 1)");
 	}
 	if (pktType == STOC_TIME_LIMIT) {
@@ -2337,6 +2387,7 @@ void Control::OnCtosPacket(unsigned char proto) {
 
 void Control::OnMessageBegin(const unsigned char* msg, size_t len) {
 	if (!msg || len == 0) return;
+	g_lastGameMsgTick.store(GetTickCount64()); // task-65/BUG-7: liveness of STOC_GAME_MSG
 
 	// ------------------------------------------------------------------
 	// Pipeline diagnostics + MSG_RETRY recovery.  These run regardless of

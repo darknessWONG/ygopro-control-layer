@@ -244,7 +244,8 @@ void AppendCands(std::ostringstream& os, const std::vector<CandSnap>& v) {
 std::string PromptJson(const Snapshot& s) {
 	std::ostringstream os;
 	os << "{\"seq\":" << g_seq << ",\"curMsg\":" << s.curMsg << ",\"turn\":" << s.turn
-	   << ",\"awaiting\":" << (g_awaiting ? "true" : "false");
+	   << ",\"awaiting\":" << (g_awaiting ? "true" : "false")
+	   << ",\"mySeat\":" << s.mySeat; // task-65: makes ctrl/isMine self-verifying
 	// task-51: how long this prompt has been waiting for an external answer (idle guard)
 	{
 		const long long idle = PromptIdleMs();
@@ -440,6 +441,8 @@ std::string SnapshotJson(const Snapshot& s) {
 	os << "{\"valid\":" << (s.valid ? "true" : "false")
 	   << ",\"inDuel\":" << (s.inDuel ? "true" : "false")
 	   << ",\"started\":" << (s.started ? "true" : "false")
+	   // task-65: true when the duel is over / the client is stuck with leftovers (BUG-6/BUG-9)
+	   << ",\"deadGame\":" << (s.deadGame ? "true" : "false")
 	   << ",\"turn\":" << s.turn
 	   << ",\"lp\":[" << s.lp0 << ',' << s.lp1 << ']'
 	   << ",\"lpOrder\":\"local\"" // dInfo.lp is LOCAL view: lp[0] = me, lp[1] = opponent
@@ -976,6 +979,22 @@ void SnapshotFromClient(Snapshot& s) {
 		if (s.side.mainCount != s.side.preMain || s.side.extraCount != s.side.preExtra ||
 			s.side.sideCount != s.side.preSide)
 			s.side.countsError = "counts must match";
+	}
+	// task-65: after DUEL_END / disconnect / leave the client may not have reset dInfo yet (it can
+	// be blocked on a suppressed modal). Force a clean "no duel" snapshot so /state is usable.
+	if (g_duelEnded.load()) {
+		s.started = false;
+		s.inDuel = false;
+		s.curMsg = 0;
+		s.chainDepth = 0;
+		s.chainStackSnap.clear();
+		s.chainStackFull.clear();
+		s.chainCandidates.clear();
+		s.chainList.clear();
+		s.turn = 0;
+		s.deadGame = true;
+	} else {
+		s.deadGame = s.started && !g_netJoined.load();
 	}
 	s.valid = true;
 }

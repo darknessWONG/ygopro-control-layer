@@ -62,6 +62,9 @@ public:
 	static void OnWaitingSide();
 	// task-43: control-driven runs must never block on the "save replay?" dialog
 	static bool SkipReplayDialog();
+	// task-65: modal suppression + control-layer duel-end reset (BUG-6/BUG-9)
+	static bool SuppressModals();
+	static void NotifyDuelEnded(const char* reason);
 	// record HS player-change status bytes (pos<<4 | state, state 9=READY 10=NOTREADY)
 	static void OnHsChange(unsigned char status);
 	// append a line to control.log (crash / flow diagnostics)

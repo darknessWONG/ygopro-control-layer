@@ -265,9 +265,12 @@ void DuelClient::ClientEvent(bufferevent* bev, short events, void* ctx) {
 					mainGame->btnBotCancel->setEnabled(true);
 					mainGame->stTip->setVisible(false);
 					mainGame->gMutex.unlock();
+					// task-65: control mode has no human to dismiss the close modal; reset control
+					// state first and skip the wait so /state recovers without a client restart.
+					if (Control::SuppressModals()) Control::NotifyDuelEnded("disconnect");
 					mainGame->closeDoneSignal.Reset();
 					mainGame->closeSignal.Set();
-					mainGame->closeDoneSignal.Wait();
+					if (!Control::SuppressModals()) mainGame->closeDoneSignal.Wait();
 					mainGame->gMutex.lock();
 					mainGame->dInfo.isStarted = false;
 					mainGame->dInfo.isInDuel = false;
@@ -783,17 +786,23 @@ void DuelClient::HandleSTOCPacketLan(unsigned char* data, size_t len) {
 	}
 	case STOC_DUEL_END: {
 		mainGame->gMutex.lock();
+		const bool suppressEnd = Control::SuppressModals();
 		if(mainGame->dInfo.player_type < 7)
 			mainGame->btnLeaveGame->setVisible(false);
 		mainGame->CloseGameButtons();
 		mainGame->stMessage->setText(dataManager.GetSysString(1500));
-		mainGame->PopupElement(mainGame->wMessage);
+		if (!suppressEnd) mainGame->PopupElement(mainGame->wMessage);
 		mainGame->gMutex.unlock();
-		mainGame->actionSignal.Reset();
-		mainGame->actionSignal.Wait();
-		mainGame->closeDoneSignal.Reset();
-		mainGame->closeSignal.Set();
-		mainGame->closeDoneSignal.Wait();
+		if (suppressEnd) {
+			// task-65: skip both modal waits; reset control state immediately
+			Control::NotifyDuelEnded("STOC_DUEL_END");
+		} else {
+			mainGame->actionSignal.Reset();
+			mainGame->actionSignal.Wait();
+			mainGame->closeDoneSignal.Reset();
+			mainGame->closeSignal.Set();
+			mainGame->closeDoneSignal.Wait();
+		}
 		mainGame->gMutex.lock();
 		mainGame->dInfo.isStarted = false;
 		mainGame->dInfo.isInDuel = false;
@@ -1145,21 +1154,31 @@ bool DuelClient::ClientAnalyze(unsigned char* msg, size_t len) {
 			mainGame->stMessage->setText(dataManager.GetDesc(err_desc));
 			mainGame->PopupElement(mainGame->wMessage);
 			mainGame->gMutex.unlock();
-			mainGame->actionSignal.Reset();
-			mainGame->actionSignal.Wait();
+			if (!Control::SuppressModals()) {
+				mainGame->actionSignal.Reset();
+				mainGame->actionSignal.Wait();
+			} else {
+				Control::Log("MSG_RETRY modal suppressed (control mode)");
+			}
 			select_hint = last_select_hint;
 			return ClientAnalyze(last_successful_msg, last_successful_msg_length);
 		}
 		mainGame->gMutex.lock();
 		mainGame->stMessage->setText(L"Error occurs.");
-		mainGame->PopupElement(mainGame->wMessage);
+		const bool suppressErr = Control::SuppressModals();
+		if (!suppressErr) mainGame->PopupElement(mainGame->wMessage);
 		mainGame->gMutex.unlock();
-		mainGame->actionSignal.Reset();
-		mainGame->actionSignal.Wait();
+		if (suppressErr) {
+			// task-65: no human to dismiss the modal -> reset control state and skip the wait
+			Control::NotifyDuelEnded("analyze-error");
+		} else {
+			mainGame->actionSignal.Reset();
+			mainGame->actionSignal.Wait();
+		}
 		if(!mainGame->dInfo.isSingleMode) {
 			mainGame->closeDoneSignal.Reset();
 			mainGame->closeSignal.Set();
-			mainGame->closeDoneSignal.Wait();
+			if (!suppressErr) mainGame->closeDoneSignal.Wait();
 			mainGame->gMutex.lock();
 			mainGame->dInfo.isStarted = false;
 			mainGame->dInfo.isInDuel = false;
@@ -1194,6 +1213,11 @@ bool DuelClient::ClientAnalyze(unsigned char* msg, size_t len) {
 			break;
 		}
 		case HINT_MESSAGE: {
+			if (Control::SuppressModals()) {
+				// task-65: do not block the network thread on an informational popup in control mode
+				Control::Log("HINT message suppressed: %d", data);
+				break;
+			}
 			mainGame->gMutex.lock();
 			mainGame->stMessage->setText(dataManager.GetDesc(data));
 			mainGame->PopupElement(mainGame->wMessage);

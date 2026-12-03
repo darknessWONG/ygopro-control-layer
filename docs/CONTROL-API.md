@@ -91,6 +91,7 @@ curl.exe -s http://127.0.0.1:7788/health
 | 组 | 字段（真实输出） |
 |---|---|
 | 标识 | `valid` `inDuel` `started` `turn` `seq` `awaiting` `curMsg` |
+| 死局标记 | **`deadGame`**：`true` = 对局已结束或客户端残留死局（`STOC_DUEL_END` / 掉线 / `/leave` / `started && !net.joined`）。为 `true` 时 `/state` 强制 `inDuel=false, started=false, curMsg=0, chainDepth=0`，可不重启客户端直接再排/再开 |
 | 阵营/座位 | `myPlayer`（本地视角恒 0）、`mySeat`（实际座位 0/1）、`turnPlayer`（raw 座位）、`turnPlayerLocal`（本地视角）、`isMyTurn`、`selftype`、`playerType` |
 | 生命/阶段 | `lp:[我方,对手]` + `lpOrder:"local"`、`phase`（数字）、`phaseName`（如 `MAIN1`）、`timeLeft` |
 | 胜负 | `winPlayer`（raw）、`winPlayerLocal`（0=我方赢/1=对手赢/-1=平局或未知）、`isWin` `isLoss` `isDraw`、`winReason` `winReasonName` |
@@ -143,6 +144,7 @@ curl.exe -s http://127.0.0.1:7788/state | findstr /C:"\"turn\":" /C:"\"lp\":" /C
 | 字段 | 说明 |
 |---|---|
 | `seq` `curMsg` `turn` `awaiting` | 当前 prompt 的序号/消息类型/回合/是否待答 |
+| `mySeat` | 当前服务端座位（0/1；对局中由 `dInfo.isFirst` 推导），配合 `ctrl` 可自证 `isMine == (ctrl == mySeat)` |
 | `awaitingSinceMs` | **等待已持续毫秒数**（仅 `awaiting=true` 时出现）；超过 45s 会打 `PROMPT idle warning`，默认 60s 自动兜底（见 `YGO_PROMPT_AUTO_DEFAULT_MS`） |
 | `pendingKind` `realCurMsg` | **仅当 prompt 由"仍在等待的 UI 查询"合成时出现**：`realCurMsg` 是被后续消息覆盖的真实 `dInfo.curMsg`（通常 3=WAITING），`pendingKind` 是实际等待的查询类型（13=YESNO/EFFECTYN、15=SELECT_CARD、14=OPTION、19=POSITION）；正常 prompt 无这两个字段 |
 | `tpPending` `tpOptions` `tpChooseBy` | **仅先/后攻选择时出现**（见 §3.5）；`tpOptions:[1,2]`，1=先攻、2=后攻 |
@@ -336,7 +338,7 @@ curl.exe -s -X POST "http://127.0.0.1:7788/act?seq=42&i=-1"
 | `GET|POST /deck?name=<deck>` | 加载 `<游戏目录>/deck/<name>.ydk` 并**在准备界面 `cbDeckSelect` 选中该卡组**（缺省 `Blackwing`） | `{"ok":true,"queued":true}`；日志 `deck: select combo name=... -> confirmed` |
 | `GET|POST /ready` | 准备：准备窗口存在时先同步卡组下拉框，再点真实 `btnHostPrepReady`（=真人流程 `LoadCurrentDeck`+`UpdateDeck`+`CTOS_HS_READY`）；**可安全重试**（每次请求都会重新尝试，点击或直发），日志 `ready: attempt #N (clicked|sent direct)` | `{"ok":true,"queued":true}` |
 | `GET|POST /start` | 房主开始对局（`CTOS_HS_START`）；**可安全重试**：每次请求都重发，**只有真正收到 `STOC_DUEL_START` 后才跳过**（不再用 `dInfo.isStarted`，避免点击未生效时被 latch），日志 `start: HS_START sent #N` / `start: skipped (duel already started)` | `{"ok":true,"queued":true}` |
-| `GET|POST /leave` | 离开房间回主菜单（重连/换房用） | `{"ok":true,"queued":true}` |
+| `GET|POST /leave` | 离开房间回主菜单（重连/换房用）。**立即复位控制层状态**（先打 `DUEL_END reset reason=leave`，不等 UI 线程），随后排队 StopClient+reset | `{"ok":true,"queued":true}` |
 | `GET|POST /surrender` | 投降（`CTOS_SURRENDER`） | `{"ok":true,"queued":true}` |
 | `GET|POST /hostopts?match=1` | LAN Bo3 辅助：把建房 `cbMatchMode` 选到指定模式（0=Single、1=Match、2=Tag） | `{"ok":true,"queued":true,"matchMode":1}`；日志 `hostopts: matchMode=...` |
 | `GET|POST /host?match=1&port=7911` | 同上并**直接建房**（等价 `-c -p`：设 `serverport` + 点 `HOST_CONFIRM`） | `{"ok":true,"queued":true,"matchMode":1,"port":7911}` |
@@ -357,6 +359,7 @@ curl.exe -s -X POST "http://127.0.0.1:7788/start"
 | `alive` `state` | 是否存活 + 状态机：`healthy` / `probe_failed` / `confirmed_dead` / `disconnected` / `unsupported` / `idle` |
 | `closeReason` | `none` / `eof` / `stop` / … |
 | `lastStocAt` `lastStocName` `sinceLastStoc` | 最近一条 STOC 包时间/类型/距今毫秒 |
+| `deadGame` `gameMsgAgeMs` | `deadGame` 同 `/state.deadGame`；`gameMsgAgeMs` = 距最后一条 `STOC_GAME_MSG` 的毫秒数（无则 -1，用于判断对局消息是否停滞；停滞 >10s 会打 `GAME MSG STALL`） |
 | `ourTurn` `oppTurn` `timeLeft` `clockFresh` | 看门狗诊断：是否我方/对手回合、我方剩余时间、该时间是否在 3s 内刚刷新（`clockFresh=false` 表示 `timeLeft` 是旧值，不构成豁免） |
 | `stallMs` `oppTimeLeft` `oppClockFresh` | **卡死诊断**：`stallMs`=对局中无入站 STOC 的毫秒数；`oppClockFresh`=对手倒计时 3s 内刚刷新（true=对手在正常思考；false=对手/服务端可能卡住）。`stallMs>120000 && oppClockFresh=false` 表示"对方客户端/服务端卡住"，LLM 应离桌重排而不是继续等 |
 | `probe:{enabled,unsupported,lastSentAt,lastReplyAt,rttMs,fails,lastReplyPlayerType,lastReplyText}` | `/tip` 探活细节 |
@@ -566,7 +569,7 @@ curl.exe -s -X POST "http://127.0.0.1:7788/act_id?id=1"
 | `YGO_UI_HIDE_EXTRA` | `1` | 动作后隐藏多余弹窗/卡片预览 |
 | `YGO_UI_CLOSE_EMPTY` | `1` | 自动关闭空白残留框 |
 | `YGO_AUTO_DISMISS` | `1` | 自动确认阻塞对话框 |
-| `YGO_SUPPRESS_MODALS` | `1` | 断线/卡组错误等原生弹窗改为只记日志 |
+| `YGO_SUPPRESS_MODALS` | `1` | 断线/卡组错误等原生弹窗改为只记日志。**同时让 `STOC_DUEL_END`/掉线/analyze 错误路径跳过 `actionSignal/closeDoneSignal` 模态等待**，先打 `DUEL_END reset reason=..` 并复位 `inDuel/started`（`0`=旧行为，会卡在无人点击的弹窗上） |
 | `YGO_PLACE_COORDS` | `server` | 放卡坐标约定：`server`（LocalPlayer 规则）/ `local`（raw half） |
 | `YGO_RESUME_JOURNAL` | `1` | 写/读 `resume-context-<port>.json`（重连 journal） |
 | `YGO_RESUME_PATH` | 自动 | 覆盖 journal 路径 |
